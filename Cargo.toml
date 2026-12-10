@@ -1,0 +1,36 @@
+[package]
+name = "yazi-mac-picker"
+version = "0.1.0"
+edition = "2024"
+description = "Replace macOS NSOpenPanel with Yazi via Objective-C method swizzling"
+
+[lib]
+name = "yazi_mac_picker"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+block2 = "0.6"
+ctor = "0.4"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSBundle",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSEvent",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSResponder",
+    "NSSavePanel",
+    "NSWindow",
+] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
