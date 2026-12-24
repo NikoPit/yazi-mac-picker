@@ -12,9 +12,8 @@ static _Atomic uint64_t gCounter = 0;
 
 NSArray<NSString *> *YMPRunYaziPicker(YMPPickOptions *opts) {
   uint64_t runId = atomic_fetch_add_explicit(&gCounter, 1, memory_order_relaxed);
-  pid_t pid = getpid();
   NSString *chooserFile = [NSTemporaryDirectory() stringByAppendingPathComponent:
-      [NSString stringWithFormat:@"yazi-mac-picker-%d-%llu.txt", pid, runId]];
+      [NSString stringWithFormat:@"yazi-mac-picker-%d-%llu.txt", getpid(), runId]];
 
   NSFileManager *fm = [NSFileManager defaultManager];
   [fm removeItemAtPath:chooserFile error:nil];
@@ -22,8 +21,7 @@ NSArray<NSString *> *YMPRunYaziPicker(YMPPickOptions *opts) {
   NSString *startDir = opts.startDir;
   BOOL isDir = NO;
   if (!startDir || ![fm fileExistsAtPath:startDir isDirectory:&isDir] || !isDir) {
-    const char *home = getenv("HOME");
-    startDir = (home && home[0] != '\0') ? [NSString stringWithUTF8String:home] : @"/";
+    startDir = YMPHomeDirectory();
   }
 
   if (!YMPLaunchYazi(chooserFile, startDir, runId)) {
@@ -48,14 +46,8 @@ NSArray<NSString *> *YMPRunYaziPicker(YMPPickOptions *opts) {
     }
     BOOL entryIsDir = NO;
     BOOL exists = [fm fileExistsAtPath:trimmed isDirectory:&entryIsDir];
-    if (exists && entryIsDir) {
-      if (!opts.canChooseDirs) {
-        continue;
-      }
-    } else {
-      if (!opts.canChooseFiles) {
-        continue;
-      }
+    if ((exists && entryIsDir) ? !opts.canChooseDirs : !opts.canChooseFiles) {
+      continue;
     }
     [paths addObject:trimmed];
   }

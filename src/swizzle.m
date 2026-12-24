@@ -9,6 +9,7 @@
 static const NSInteger kNSModalResponseCancel = 0;
 static const NSInteger kNSModalResponseOK = 1;
 static const NSUInteger kNSEventModifierFlagOption = 1UL << 19;
+static char kPickedPathsKey;
 
 typedef void (^YMPCompletionHandler)(NSInteger response);
 
@@ -24,36 +25,18 @@ static BeginSheetModalIMP gOrigBeginSheetModal = NULL;
 static URLsIMP gOrigURLs = NULL;
 static URLIMP gOrigURL = NULL;
 
-static NSMutableDictionary<NSValue *, NSArray<NSString *> *> *pickedStore(void) {
-  static NSMutableDictionary<NSValue *, NSArray<NSString *> *> *store = nil;
-  static dispatch_once_t onceToken;
-  dispatch_once(&onceToken, ^{
-    store = [NSMutableDictionary dictionary];
-  });
-  return store;
-}
-
-static NSValue *panelKey(id panel) {
-  return [NSValue valueWithPointer:(__bridge const void *)panel];
-}
-
 static void clearPicked(id panel) {
-  NSMutableDictionary *store = pickedStore();
-  @synchronized(store) {
-    [store removeObjectForKey:panelKey(panel)];
-  }
+  objc_setAssociatedObject(panel, &kPickedPathsKey, nil, OBJC_ASSOCIATION_COPY);
 }
 
 static NSInteger storePicked(id panel, NSArray<NSString *> *paths) {
-  NSMutableDictionary *store = pickedStore();
-  @synchronized(store) {
-    if (paths.count > 0) {
-      store[panelKey(panel)] = paths;
-    } else {
-      [store removeObjectForKey:panelKey(panel)];
-    }
-  }
+  objc_setAssociatedObject(panel, &kPickedPathsKey, paths.count > 0 ? paths : nil,
+                           OBJC_ASSOCIATION_COPY);
   return paths.count > 0 ? kNSModalResponseOK : kNSModalResponseCancel;
+}
+
+static NSArray<NSString *> *_Nullable getPicked(id panel) {
+  return objc_getAssociatedObject(panel, &kPickedPathsKey);
 }
 
 static BOOL shouldIntercept(id panel) {
@@ -67,14 +50,11 @@ static BOOL shouldIntercept(id panel) {
 
   // Holding Option falls back to the native macOS dialog.
   Class eventCls = NSClassFromString(@"NSEvent");
-  if (eventCls) {
-    SEL modSel = NSSelectorFromString(@"modifierFlags");
-    if ([eventCls respondsToSelector:modSel]) {
-      NSUInteger flags = ((NSUInteger (*)(Class, SEL))objc_msgSend)(eventCls, modSel);
-      if ((flags & kNSEventModifierFlagOption) != 0) {
-        YMPLogDebug(@"Option key held; falling back to native NSOpenPanel");
-        return NO;
-      }
+  if (eventCls && [eventCls respondsToSelector:@selector(modifierFlags)]) {
+    NSUInteger flags = ((NSUInteger (*)(Class, SEL))objc_msgSend)(eventCls, @selector(modifierFlags));
+    if ((flags & kNSEventModifierFlagOption) != 0) {
+      YMPLogDebug(@"Option key held; falling back to native NSOpenPanel");
+      return NO;
     }
   }
   return YES;
@@ -82,22 +62,12 @@ static BOOL shouldIntercept(id panel) {
 
 static YMPPickOptions *readPanelOptions(id panel) {
   YMPPickOptions *opts = [[YMPPickOptions alloc] init];
-
-  NSURL *dirURL = ((NSURL * (*)(id, SEL))objc_msgSend)(panel, NSSelectorFromString(@"directoryURL"));
-  if (dirURL.path.length > 0) {
-    opts.startDir = dirURL.path;
-  } else {
-    const char *home = getenv("HOME");
-    opts.startDir = (home && home[0] != '\0') ? [NSString stringWithUTF8String:home] : @"/";
-  }
-
+  NSURL *dirURL = ((NSURL * (*)(id, SEL))objc_msgSend)(panel, @selector(directoryURL));
+  opts.startDir = dirURL.path.length > 0 ? dirURL.path : YMPHomeDirectory();
   opts.allowsMultiple =
-      ((BOOL (*)(id, SEL))objc_msgSend)(panel, NSSelectorFromString(@"allowsMultipleSelection"));
-  opts.canChooseFiles =
-      ((BOOL (*)(id, SEL))objc_msgSend)(panel, NSSelectorFromString(@"canChooseFiles"));
-  opts.canChooseDirs =
-      ((BOOL (*)(id, SEL))objc_msgSend)(panel, NSSelectorFromString(@"canChooseDirectories"));
-
+      ((BOOL (*)(id, SEL))objc_msgSend)(panel, @selector(allowsMultipleSelection));
+  opts.canChooseFiles = ((BOOL (*)(id, SEL))objc_msgSend)(panel, @selector(canChooseFiles));
+  opts.canChooseDirs = ((BOOL (*)(id, SEL))objc_msgSend)(panel, @selector(canChooseDirectories));
   return opts;
 }
 
@@ -123,8 +93,7 @@ static NSInteger hookRunModal(id self, SEL _cmd) {
   }
   YMPLogDebug(@"intercepted -[NSOpenPanel runModal]");
   YMPPickOptions *opts = readPanelOptions(self);
-  NSArray<NSString *> *paths = YMPRunYaziPicker(opts);
-  return storePicked(self, paths);
+  return storePicked(self, YMPRunYaziPicker(opts));
 }
 
 static void hookBeginWithHandler(id self, SEL _cmd, YMPCompletionHandler handler) {
@@ -148,11 +117,7 @@ static void hookBeginSheetModal(id self, SEL _cmd, id window, YMPCompletionHandl
 }
 
 static NSArray<NSURL *> *hookURLs(id self, SEL _cmd) {
-  NSArray<NSString *> *picked = nil;
-  NSMutableDictionary *store = pickedStore();
-  @synchronized(store) {
-    picked = store[panelKey(self)];
-  }
+  NSArray<NSString *> *picked = getPicked(self);
   if (picked) {
     NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:picked.count];
     for (NSString *path in picked) {
@@ -164,11 +129,7 @@ static NSArray<NSURL *> *hookURLs(id self, SEL _cmd) {
 }
 
 static NSURL *hookURL(id self, SEL _cmd) {
-  NSString *firstPath = nil;
-  NSMutableDictionary<NSValue *, NSArray<NSString *> *> *store = pickedStore();
-  @synchronized(store) {
-    firstPath = store[panelKey(self)].firstObject;
-  }
+  NSString *firstPath = getPicked(self).firstObject;
   if (firstPath) {
     return [NSURL fileURLWithPath:firstPath];
   }
@@ -191,17 +152,13 @@ void YMPInstallSwizzles(void) {
     return;
   }
 
-  gOrigRunModal = (RunModalIMP)swizzleMethod(
-      saveCls, NSSelectorFromString(@"runModal"), (IMP)hookRunModal);
+  gOrigRunModal = (RunModalIMP)swizzleMethod(saveCls, @selector(runModal), (IMP)hookRunModal);
   gOrigBeginWithHandler = (BeginWithHandlerIMP)swizzleMethod(
-      saveCls, NSSelectorFromString(@"beginWithCompletionHandler:"), (IMP)hookBeginWithHandler);
+      saveCls, @selector(beginWithCompletionHandler:), (IMP)hookBeginWithHandler);
   gOrigBeginSheetModal = (BeginSheetModalIMP)swizzleMethod(
-      saveCls, NSSelectorFromString(@"beginSheetModalForWindow:completionHandler:"),
-      (IMP)hookBeginSheetModal);
-  gOrigURLs = (URLsIMP)swizzleMethod(
-      openCls, NSSelectorFromString(@"URLs"), (IMP)hookURLs);
-  gOrigURL = (URLIMP)swizzleMethod(
-      saveCls, NSSelectorFromString(@"URL"), (IMP)hookURL);
+      saveCls, @selector(beginSheetModalForWindow:completionHandler:), (IMP)hookBeginSheetModal);
+  gOrigURLs = (URLsIMP)swizzleMethod(openCls, @selector(URLs), (IMP)hookURLs);
+  gOrigURL = (URLIMP)swizzleMethod(saveCls, @selector(URL), (IMP)hookURL);
 
   YMPLogDebug(@"swizzles installed on NSOpenPanel / NSSavePanel");
 }

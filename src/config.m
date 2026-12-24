@@ -5,6 +5,14 @@
 #include <stdarg.h>
 #include <unistd.h>
 
+NSString *YMPHomeDirectory(void) {
+  const char *home = getenv("HOME");
+  if (home && home[0] != '\0') {
+    return [NSString stringWithUTF8String:home];
+  }
+  return NSHomeDirectory();
+}
+
 @implementation YMPConfig
 
 + (instancetype)defaultConfig {
@@ -15,15 +23,6 @@
   cfg.blocklist = YMPBuiltinTerminalBundleIDs();
   cfg.debug = NO;
   return cfg;
-}
-
-static NSString *_Nullable YMPConfigPath(void) {
-  const char *home = getenv("HOME");
-  if (!home || home[0] == '\0') {
-    return nil;
-  }
-  return [[NSString stringWithUTF8String:home]
-      stringByAppendingPathComponent:@".config/yazi-mac-picker/config.json"];
 }
 
 static NSArray<NSString *> *_Nullable stringArrayFromJSON(id val) {
@@ -43,8 +42,9 @@ static NSArray<NSString *> *_Nullable stringArrayFromJSON(id val) {
 + (instancetype)loadConfig {
   YMPConfig *cfg = [self defaultConfig];
 
-  NSString *path = YMPConfigPath();
-  NSData *data = path ? [NSData dataWithContentsOfFile:path] : nil;
+  NSString *path =
+      [YMPHomeDirectory() stringByAppendingPathComponent:@".config/yazi-mac-picker/config.json"];
+  NSData *data = [NSData dataWithContentsOfFile:path];
   if (data) {
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if ([json isKindOfClass:[NSDictionary class]]) {
@@ -75,8 +75,7 @@ static NSArray<NSString *> *_Nullable stringArrayFromJSON(id val) {
   }
 
   if (cfg.yaziPath.length == 0) {
-    NSString *found = YMPFindBinary(@"yazi");
-    cfg.yaziPath = found ?: @"yazi";
+    cfg.yaziPath = YMPFindBinary(@"yazi") ?: @"yazi";
   }
 
   return cfg;

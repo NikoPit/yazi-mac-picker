@@ -16,6 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+NSString *YMPHomeDirectory(void);
 void YMPLogDebug(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 
 NS_ASSUME_NONNULL_END

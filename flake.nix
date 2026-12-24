@@ -29,12 +29,7 @@
       });
 
       homeManagerModules = rec {
-        yazi-mac-picker = import ./nix/modules/home-manager.nix { inherit self; };
-        default = yazi-mac-picker;
-      };
-
-      darwinModules = rec {
-        yazi-mac-picker = import ./nix/modules/darwin.nix { inherit self; };
+        yazi-mac-picker = import ./nix/module.nix { inherit self; };
         default = yazi-mac-picker;
       };
     };

@@ -1,11 +1,27 @@
 { self }:
-{ lib, pkgs }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   jsonFormat = pkgs.formats.json { };
+  cfg = config.services.yazi-mac-picker;
+
+  configJson =
+    let
+      raw = cfg.settings // {
+        yazi_path =
+          if cfg.settings.yazi_path != null then cfg.settings.yazi_path else lib.getExe cfg.yaziPackage;
+      };
+      filtered = lib.filterAttrs (_: v: v != null) raw;
+    in
+    jsonFormat.generate "yazi-mac-picker-config.json" filtered;
 in
 {
-  options = {
+  options.services.yazi-mac-picker = {
     enable = lib.mkEnableOption "yazi-mac-picker (replace macOS NSOpenPanel with Yazi)";
 
     package = lib.mkOption {
@@ -94,14 +110,20 @@ in
     };
   };
 
-  mkConfigJson =
-    cfg:
-    let
-      raw = cfg.settings // {
-        yazi_path =
-          if cfg.settings.yazi_path != null then cfg.settings.yazi_path else lib.getExe cfg.yaziPackage;
+  config = lib.mkIf cfg.enable {
+    xdg.configFile."yazi-mac-picker/config.json".source = configJson;
+
+    launchd.agents.yazi-mac-picker = {
+      enable = true;
+      config = {
+        ProgramArguments = [
+          "/bin/launchctl"
+          "setenv"
+          "DYLD_INSERT_LIBRARIES"
+          "${cfg.package}/lib/libyazi_mac_picker.dylib"
+        ];
+        RunAtLoad = true;
       };
-      filtered = lib.filterAttrs (_: v: v != null) raw;
-    in
-    jsonFormat.generate "yazi-mac-picker-config.json" filtered;
+    };
+  };
 }

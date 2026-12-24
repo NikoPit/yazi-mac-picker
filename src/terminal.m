@@ -4,44 +4,101 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-typedef struct {
-  NSString *yaziPath;
-  NSString *chooserFile;
-  NSString *startDir;
-  uint64_t runId;
-} YMPLaunchSpec;
-
-typedef BOOL (*YMPAvailableFn)(void);
-typedef BOOL (*YMPLaunchFn)(const YMPLaunchSpec *spec);
+typedef enum {
+  YMPLaunchOpenOnly,
+  YMPLaunchDirectOrOpen,
+  YMPLaunchAppleScriptITerm,
+  YMPLaunchAppleScriptTerminal,
+} YMPLaunchMode;
 
 typedef struct {
   const char *name;
   const char *bundleID;
-  YMPAvailableFn isAvailable;
-  YMPLaunchFn launch;
+  const char *binaryName;
+  const char *appNames[3];
+  const char *prefixArgs[4];
+  YMPLaunchMode mode;
 } YMPTerminalBackend;
+
+static const YMPTerminalBackend kBackends[] = {
+  {
+    .name = "ghostty",
+    .bundleID = "com.mitchellh.ghostty",
+    .binaryName = "ghostty",
+    .appNames = {"Ghostty", NULL},
+    .prefixArgs = {"--quit-after-last-window-closed=true", "-e", NULL},
+    .mode = YMPLaunchOpenOnly,
+  },
+  {
+    .name = "kitty",
+    .bundleID = "net.kovidgoyal.kitty",
+    .binaryName = "kitty",
+    .appNames = {"kitty", "Kitty", NULL},
+    .prefixArgs = {"--single-instance=no", NULL},
+    .mode = YMPLaunchDirectOrOpen,
+  },
+  {
+    .name = "alacritty",
+    .bundleID = "org.alacritty",
+    .binaryName = "alacritty",
+    .appNames = {"Alacritty", NULL},
+    .prefixArgs = {"-e", NULL},
+    .mode = YMPLaunchDirectOrOpen,
+  },
+  {
+    .name = "wezterm",
+    .bundleID = "com.github.wez.wezterm",
+    .binaryName = "wezterm",
+    .appNames = {"WezTerm", NULL},
+    .prefixArgs = {"start", "--always-new-process", "--", NULL},
+    .mode = YMPLaunchDirectOrOpen,
+  },
+  {
+    .name = "rio",
+    .bundleID = "com.raphaelamorim.rio",
+    .binaryName = "rio",
+    .appNames = {"Rio", NULL},
+    .prefixArgs = {"-e", NULL},
+    .mode = YMPLaunchDirectOrOpen,
+  },
+  {
+    .name = "iterm2",
+    .bundleID = "com.googlecode.iterm2",
+    .binaryName = NULL,
+    .appNames = {"iTerm", NULL},
+    .prefixArgs = {NULL},
+    .mode = YMPLaunchAppleScriptITerm,
+  },
+  {
+    .name = "terminal",
+    .bundleID = "com.apple.Terminal",
+    .binaryName = NULL,
+    .appNames = {NULL},
+    .prefixArgs = {NULL},
+    .mode = YMPLaunchAppleScriptTerminal,
+  },
+};
+
+static const size_t kBackendCount = sizeof(kBackends) / sizeof(kBackends[0]);
 
 // ---------------------------------------------------------------------------
 // Discovery & process execution helpers
 // ---------------------------------------------------------------------------
 
-static NSString *_Nullable findAppBundle(NSArray<NSString *> *names) {
-  NSMutableArray<NSString *> *dirs = [NSMutableArray arrayWithObjects:
-      @"/Applications",
-      @"/Applications/Nix Apps",
-      @"/System/Applications/Utilities",
-      nil];
-
-  const char *homeEnv = getenv("HOME");
-  if (homeEnv && homeEnv[0] != '\0') {
-    NSString *home = [NSString stringWithUTF8String:homeEnv];
-    [dirs addObject:[home stringByAppendingPathComponent:@"Applications"]];
-    [dirs addObject:[home stringByAppendingPathComponent:@"Applications/Home Manager Apps"]];
-  }
+static NSString *_Nullable findAppBundle(const char *const *appNames) {
+  NSString *home = YMPHomeDirectory();
+  NSArray<NSString *> *dirs = @[
+    @"/Applications",
+    @"/Applications/Nix Apps",
+    @"/System/Applications/Utilities",
+    [home stringByAppendingPathComponent:@"Applications"],
+    [home stringByAppendingPathComponent:@"Applications/Home Manager Apps"],
+  ];
 
   NSFileManager *fm = [NSFileManager defaultManager];
   for (NSString *dir in dirs) {
-    for (NSString *name in names) {
+    for (size_t i = 0; appNames[i] != NULL; i++) {
+      NSString *name = [NSString stringWithUTF8String:appNames[i]];
       NSString *bundle = [dir stringByAppendingPathComponent:[name stringByAppendingString:@".app"]];
       BOOL isDir = NO;
       if ([fm fileExistsAtPath:bundle isDirectory:&isDir] && isDir) {
@@ -52,8 +109,8 @@ static NSString *_Nullable findAppBundle(NSArray<NSString *> *names) {
   return nil;
 }
 
-static NSString *_Nullable findAppExecutable(NSArray<NSString *> *names, NSString *execName) {
-  NSString *bundle = findAppBundle(names);
+static NSString *_Nullable findAppExecutable(const char *const *appNames, NSString *execName) {
+  NSString *bundle = findAppBundle(appNames);
   if (!bundle) {
     return nil;
   }
@@ -69,9 +126,8 @@ static NSString *_Nullable findAppExecutable(NSArray<NSString *> *names, NSStrin
 NSString *_Nullable YMPFindBinary(NSString *name) {
   NSMutableArray<NSString *> *candidates = [NSMutableArray array];
 
-  const char *userEnv = getenv("USER");
-  if (userEnv && userEnv[0] != '\0') {
-    NSString *user = [NSString stringWithUTF8String:userEnv];
+  NSString *user = NSUserName();
+  if (user.length > 0) {
     [candidates addObject:[NSString stringWithFormat:@"/etc/profiles/per-user/%@/bin/%@", user, name]];
   }
   [candidates addObject:[@"/run/current-system/sw/bin" stringByAppendingPathComponent:name]];
@@ -80,8 +136,7 @@ NSString *_Nullable YMPFindBinary(NSString *name) {
 
   const char *pathEnv = getenv("PATH");
   if (pathEnv && pathEnv[0] != '\0') {
-    NSString *pathStr = [NSString stringWithUTF8String:pathEnv];
-    for (NSString *dir in [pathStr componentsSeparatedByString:@":"]) {
+    for (NSString *dir in [[NSString stringWithUTF8String:pathEnv] componentsSeparatedByString:@":"]) {
       if (dir.length > 0) {
         [candidates addObject:[dir stringByAppendingPathComponent:name]];
       }
@@ -123,13 +178,9 @@ static BOOL runBlocking(NSString *program, NSArray<NSString *> *args) {
   return task.terminationReason == NSTaskTerminationReasonExit && task.terminationStatus == 0;
 }
 
-static NSString *chooserArg(const YMPLaunchSpec *spec) {
-  return [@"--chooser-file=" stringByAppendingString:spec->chooserFile];
-}
-
 static NSString *shQuote(NSString *s) {
-  NSString *escaped = [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
-  return [NSString stringWithFormat:@"'%@'", escaped];
+  return [NSString stringWithFormat:@"'%@'",
+      [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
 }
 
 static NSString *appleScriptEscape(NSString *s) {
@@ -137,13 +188,14 @@ static NSString *appleScriptEscape(NSString *s) {
   return [escaped stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
 }
 
-static BOOL launchViaAppleScript(BOOL isITerm2, const YMPLaunchSpec *spec) {
+static BOOL launchViaAppleScript(BOOL isITerm2, NSString *yaziPath, NSString *chooserFile,
+                                 NSString *startDir, uint64_t runId) {
   pid_t pid = getpid();
   NSString *tmp = NSTemporaryDirectory();
   NSString *fifoPath = [tmp stringByAppendingPathComponent:
-      [NSString stringWithFormat:@"yazi-mac-picker-fifo-%d-%llu", pid, spec->runId]];
+      [NSString stringWithFormat:@"yazi-mac-picker-fifo-%d-%llu", pid, runId]];
   NSString *scriptPath = [tmp stringByAppendingPathComponent:
-      [NSString stringWithFormat:@"yazi-mac-picker-run-%d-%llu.sh", pid, spec->runId]];
+      [NSString stringWithFormat:@"yazi-mac-picker-run-%d-%llu.sh", pid, runId]];
 
   NSFileManager *fm = [NSFileManager defaultManager];
   [fm removeItemAtPath:fifoPath error:nil];
@@ -160,10 +212,7 @@ static BOOL launchViaAppleScript(BOOL isITerm2, const YMPLaunchSpec *spec) {
        "unset DYLD_INSERT_LIBRARIES\n"
        "export YAZI_PICKER_DISABLE=1\n"
        "%@ --chooser-file=%@ %@\n",
-      shQuote(fifoPath),
-      shQuote(spec->yaziPath),
-      shQuote(spec->chooserFile),
-      shQuote(spec->startDir)];
+      shQuote(fifoPath), shQuote(yaziPath), shQuote(chooserFile), shQuote(startDir)];
 
   NSError *err = nil;
   if (![wrapper writeToFile:scriptPath atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
@@ -173,27 +222,23 @@ static BOOL launchViaAppleScript(BOOL isITerm2, const YMPLaunchSpec *spec) {
   }
 
   NSString *shCmd = [NSString stringWithFormat:@"/bin/sh %@", shQuote(scriptPath)];
-  NSString *script = nil;
-  if (isITerm2) {
-    script = [NSString stringWithFormat:
-        @"tell application \"iTerm\"\n"
-         "\tactivate\n"
-         "\tcreate window with default profile command \"%@\"\n"
-         "end tell",
-        appleScriptEscape(shCmd)];
-  } else {
-    script = [NSString stringWithFormat:
-        @"tell application \"Terminal\"\n"
-         "\tactivate\n"
-         "\tdo script \"exec %@; exit\"\n"
-         "end tell",
-        appleScriptEscape(shCmd)];
-  }
+  NSString *script = isITerm2
+      ? [NSString stringWithFormat:
+            @"tell application \"iTerm\"\n"
+             "\tactivate\n"
+             "\tcreate window with default profile command \"%@\"\n"
+             "end tell",
+            appleScriptEscape(shCmd)]
+      : [NSString stringWithFormat:
+            @"tell application \"Terminal\"\n"
+             "\tactivate\n"
+             "\tdo script \"exec %@; exit\"\n"
+             "end tell",
+            appleScriptEscape(shCmd)];
 
   YMPLogDebug(@"running osascript for terminal launch");
   BOOL launched = runBlocking(@"/usr/bin/osascript", @[@"-e", script]);
   if (launched) {
-    // Blocks until the wrapper script's EXIT trap writes to the FIFO.
     (void)[NSData dataWithContentsOfFile:fifoPath];
   }
 
@@ -202,131 +247,60 @@ static BOOL launchViaAppleScript(BOOL isITerm2, const YMPLaunchSpec *spec) {
   return launched;
 }
 
-// ---------------------------------------------------------------------------
-// Built-in Terminal backends
-// ---------------------------------------------------------------------------
-
-static BOOL ghosttyAvailable(void) {
-  return findAppBundle(@[@"Ghostty"]) != nil || YMPFindBinary(@"ghostty") != nil;
-}
-
-static BOOL ghosttyLaunch(const YMPLaunchSpec *spec) {
-  NSString *app = findAppBundle(@[@"Ghostty"]) ?: @"Ghostty";
-  return runBlocking(@"/usr/bin/open", @[
-    @"-W", @"-n", @"-a", app,
-    @"--args",
-    @"--quit-after-last-window-closed=true",
-    @"-e", spec->yaziPath, chooserArg(spec), spec->startDir,
-  ]);
-}
-
-static BOOL kittyAvailable(void) {
-  return findAppBundle(@[@"kitty", @"Kitty"]) != nil || YMPFindBinary(@"kitty") != nil;
-}
-
-static BOOL kittyLaunch(const YMPLaunchSpec *spec) {
-  NSString *bin = YMPFindBinary(@"kitty") ?: findAppExecutable(@[@"kitty", @"Kitty"], @"kitty");
-  if (bin) {
-    return runBlocking(bin, @[@"--single-instance=no", spec->yaziPath, chooserArg(spec), spec->startDir]);
+static BOOL backendAvailable(const YMPTerminalBackend *b) {
+  if (b->mode == YMPLaunchAppleScriptTerminal) {
+    return YES;
   }
-  NSString *app = findAppBundle(@[@"kitty", @"Kitty"]) ?: @"kitty";
-  return runBlocking(@"/usr/bin/open", @[
-    @"-W", @"-n", @"-a", app,
-    @"--args", @"--single-instance=no", spec->yaziPath, chooserArg(spec), spec->startDir,
-  ]);
-}
-
-static BOOL alacrittyAvailable(void) {
-  return findAppBundle(@[@"Alacritty"]) != nil || YMPFindBinary(@"alacritty") != nil;
-}
-
-static BOOL alacrittyLaunch(const YMPLaunchSpec *spec) {
-  NSString *bin = YMPFindBinary(@"alacritty") ?: findAppExecutable(@[@"Alacritty"], @"alacritty");
-  if (bin) {
-    return runBlocking(bin, @[@"-e", spec->yaziPath, chooserArg(spec), spec->startDir]);
+  if (b->appNames[0] != NULL && findAppBundle(b->appNames) != nil) {
+    return YES;
   }
-  NSString *app = findAppBundle(@[@"Alacritty"]) ?: @"Alacritty";
-  return runBlocking(@"/usr/bin/open", @[
-    @"-W", @"-n", @"-a", app,
-    @"--args", @"-e", spec->yaziPath, chooserArg(spec), spec->startDir,
-  ]);
-}
-
-static BOOL weztermAvailable(void) {
-  return findAppBundle(@[@"WezTerm"]) != nil || YMPFindBinary(@"wezterm") != nil;
-}
-
-static BOOL weztermLaunch(const YMPLaunchSpec *spec) {
-  NSString *bin = YMPFindBinary(@"wezterm") ?: findAppExecutable(@[@"WezTerm"], @"wezterm");
-  if (bin) {
-    return runBlocking(bin, @[
-      @"start", @"--always-new-process", @"--", spec->yaziPath, chooserArg(spec), spec->startDir,
-    ]);
+  if (b->binaryName != NULL && YMPFindBinary([NSString stringWithUTF8String:b->binaryName]) != nil) {
+    return YES;
   }
-  NSString *app = findAppBundle(@[@"WezTerm"]) ?: @"WezTerm";
-  return runBlocking(@"/usr/bin/open", @[
-    @"-W", @"-n", @"-a", app,
-    @"--args", @"start", @"--always-new-process", @"--", spec->yaziPath, chooserArg(spec), spec->startDir,
-  ]);
+  return NO;
 }
 
-static BOOL rioAvailable(void) {
-  return findAppBundle(@[@"Rio"]) != nil || YMPFindBinary(@"rio") != nil;
-}
-
-static BOOL rioLaunch(const YMPLaunchSpec *spec) {
-  NSString *bin = YMPFindBinary(@"rio") ?: findAppExecutable(@[@"Rio"], @"rio");
-  if (bin) {
-    return runBlocking(bin, @[@"-e", spec->yaziPath, chooserArg(spec), spec->startDir]);
+static BOOL launchBackend(const YMPTerminalBackend *b, NSString *yaziPath, NSString *chooserFile,
+                          NSString *startDir, uint64_t runId) {
+  if (b->mode == YMPLaunchAppleScriptITerm || b->mode == YMPLaunchAppleScriptTerminal) {
+    return launchViaAppleScript(b->mode == YMPLaunchAppleScriptITerm, yaziPath, chooserFile,
+                                startDir, runId);
   }
-  NSString *app = findAppBundle(@[@"Rio"]) ?: @"Rio";
-  return runBlocking(@"/usr/bin/open", @[
-    @"-W", @"-n", @"-a", app,
-    @"--args", @"-e", spec->yaziPath, chooserArg(spec), spec->startDir,
-  ]);
+
+  NSMutableArray<NSString *> *cmdArgs = [NSMutableArray array];
+  for (size_t i = 0; b->prefixArgs[i] != NULL; i++) {
+    [cmdArgs addObject:[NSString stringWithUTF8String:b->prefixArgs[i]]];
+  }
+  [cmdArgs addObject:yaziPath];
+  [cmdArgs addObject:[@"--chooser-file=" stringByAppendingString:chooserFile]];
+  [cmdArgs addObject:startDir];
+
+  if (b->mode == YMPLaunchDirectOrOpen && b->binaryName != NULL) {
+    NSString *binName = [NSString stringWithUTF8String:b->binaryName];
+    NSString *bin = YMPFindBinary(binName) ?: findAppExecutable(b->appNames, binName);
+    if (bin) {
+      return runBlocking(bin, cmdArgs);
+    }
+  }
+
+  NSString *app = findAppBundle(b->appNames) ?: [NSString stringWithUTF8String:b->appNames[0]];
+  NSMutableArray<NSString *> *openArgs =
+      [NSMutableArray arrayWithObjects:@"-W", @"-n", @"-a", app, @"--args", nil];
+  [openArgs addObjectsFromArray:cmdArgs];
+  return runBlocking(@"/usr/bin/open", openArgs);
 }
-
-static BOOL iterm2Available(void) {
-  return findAppBundle(@[@"iTerm"]) != nil;
-}
-
-static BOOL iterm2Launch(const YMPLaunchSpec *spec) {
-  return launchViaAppleScript(YES, spec);
-}
-
-static BOOL terminalAppAvailable(void) {
-  return YES;
-}
-
-static BOOL terminalAppLaunch(const YMPLaunchSpec *spec) {
-  return launchViaAppleScript(NO, spec);
-}
-
-static const YMPTerminalBackend kBackends[] = {
-  {"ghostty",   "com.mitchellh.ghostty",   ghosttyAvailable,     ghosttyLaunch},
-  {"kitty",     "net.kovidgoyal.kitty",    kittyAvailable,       kittyLaunch},
-  {"alacritty", "org.alacritty",           alacrittyAvailable,   alacrittyLaunch},
-  {"wezterm",   "com.github.wez.wezterm",  weztermAvailable,     weztermLaunch},
-  {"rio",       "com.raphaelamorim.rio",   rioAvailable,         rioLaunch},
-  {"iterm2",    "com.googlecode.iterm2",   iterm2Available,      iterm2Launch},
-  {"terminal",  "com.apple.Terminal",      terminalAppAvailable, terminalAppLaunch},
-};
-
-static const size_t kBackendCount = sizeof(kBackends) / sizeof(kBackends[0]);
 
 NSArray<NSString *> *YMPBuiltinTerminalBundleIDs(void) {
   NSMutableArray<NSString *> *ids = [NSMutableArray arrayWithCapacity:kBackendCount];
   for (size_t i = 0; i < kBackendCount; i++) {
-    if (kBackends[i].bundleID) {
-      [ids addObject:[NSString stringWithUTF8String:kBackends[i].bundleID]];
-    }
+    [ids addObject:[NSString stringWithUTF8String:kBackends[i].bundleID]];
   }
   return ids;
 }
 
 static const YMPTerminalBackend *detectTerminal(void) {
   for (size_t i = 0; i < kBackendCount; i++) {
-    if (kBackends[i].isAvailable()) {
+    if (backendAvailable(&kBackends[i])) {
       return &kBackends[i];
     }
   }
@@ -349,28 +323,20 @@ static const YMPTerminalBackend *resolveTerminal(YMPConfig *cfg) {
 
 BOOL YMPLaunchYazi(NSString *chooserFile, NSString *startDir, uint64_t runId) {
   YMPConfig *cfg = [YMPConfig sharedConfig];
-  YMPLaunchSpec spec = {
-    .yaziPath = cfg.yaziPath,
-    .chooserFile = chooserFile,
-    .startDir = startDir,
-    .runId = runId,
-  };
 
   if (cfg.terminalCmd.count > 0) {
     YMPLogDebug(@"using terminal backend: custom");
     NSMutableArray<NSString *> *expanded = [NSMutableArray arrayWithCapacity:cfg.terminalCmd.count];
     for (NSString *arg in cfg.terminalCmd) {
-      NSString *s = [arg stringByReplacingOccurrencesOfString:@"{yazi}" withString:spec.yaziPath];
-      s = [s stringByReplacingOccurrencesOfString:@"{chooser_file}" withString:spec.chooserFile];
-      s = [s stringByReplacingOccurrencesOfString:@"{start_dir}" withString:spec.startDir];
+      NSString *s = [arg stringByReplacingOccurrencesOfString:@"{yazi}" withString:cfg.yaziPath];
+      s = [s stringByReplacingOccurrencesOfString:@"{chooser_file}" withString:chooserFile];
+      s = [s stringByReplacingOccurrencesOfString:@"{start_dir}" withString:startDir];
       [expanded addObject:s];
     }
-    NSString *program = expanded[0];
-    NSArray<NSString *> *args = [expanded subarrayWithRange:NSMakeRange(1, expanded.count - 1)];
-    return runBlocking(program, args);
+    return runBlocking(expanded[0], [expanded subarrayWithRange:NSMakeRange(1, expanded.count - 1)]);
   }
 
   const YMPTerminalBackend *backend = resolveTerminal(cfg);
   YMPLogDebug(@"using terminal backend: %s", backend->name);
-  return backend->launch(&spec);
+  return launchBackend(backend, cfg.yaziPath, chooserFile, startDir, runId);
 }
