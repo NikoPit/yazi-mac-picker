@@ -1,18 +1,28 @@
-{ self }:
-{ lib, pkgs }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
-  tomlFormat = pkgs.formats.toml { };
+  jsonFormat = pkgs.formats.json { };
+  cfg = config.services.yazi-mac-picker;
+  dylib = pkgs.callPackage ./dylib.nix { };
+
+  configJson =
+    let
+      raw = cfg.settings // {
+        yazi_path =
+          if cfg.settings.yazi_path != null then cfg.settings.yazi_path else lib.getExe cfg.yaziPackage;
+      };
+      filtered = lib.filterAttrs (_: v: v != null) raw;
+    in
+    jsonFormat.generate "yazi-mac-picker-config.json" filtered;
 in
 {
-  options = {
+  options.services.yazi-mac-picker = {
     enable = lib.mkEnableOption "yazi-mac-picker (replace macOS NSOpenPanel with Yazi)";
-
-    package = lib.mkOption {
-      type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      description = "The yazi-mac-picker package providing libyazi_mac_picker.dylib.";
-    };
 
     yaziPackage = lib.mkOption {
       type = lib.types.package;
@@ -22,9 +32,9 @@ in
 
     settings = lib.mkOption {
       default = { };
-      description = "Configuration written to `~/.config/yazi-mac-picker/config.toml`.";
+      description = "Configuration written to `~/.config/yazi-mac-picker/config.json`.";
       type = lib.types.submodule {
-        freeformType = tomlFormat.type;
+        freeformType = jsonFormat.type;
 
         options = {
           terminal = lib.mkOption {
@@ -94,14 +104,20 @@ in
     };
   };
 
-  mkConfigToml =
-    cfg:
-    let
-      raw = cfg.settings // {
-        yazi_path =
-          if cfg.settings.yazi_path != null then cfg.settings.yazi_path else lib.getExe cfg.yaziPackage;
+  config = lib.mkIf cfg.enable {
+    xdg.configFile."yazi-mac-picker/config.json".source = configJson;
+
+    launchd.agents.yazi-mac-picker = {
+      enable = true;
+      config = {
+        ProgramArguments = [
+          "/bin/launchctl"
+          "setenv"
+          "DYLD_INSERT_LIBRARIES"
+          "${dylib}"
+        ];
+        RunAtLoad = true;
       };
-      filtered = lib.filterAttrs (_: v: v != null) raw;
-    in
-    tomlFormat.generate "yazi-mac-picker-config.toml" filtered;
+    };
+  };
 }

@@ -51,7 +51,3 @@ Import `inputs.yazi-mac-picker.homeManagerModules.default` and enable the servic
   };
 }
 ```
-
-### nix-darwin
-
-Import `inputs.yazi-mac-picker.darwinModules.default` and enable `services.yazi-mac-picker.enable = true;`.
