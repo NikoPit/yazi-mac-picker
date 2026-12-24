@@ -2,7 +2,7 @@
 { lib, pkgs }:
 
 let
-  tomlFormat = pkgs.formats.toml { };
+  jsonFormat = pkgs.formats.json { };
 in
 {
   options = {
@@ -22,9 +22,9 @@ in
 
     settings = lib.mkOption {
       default = { };
-      description = "Configuration written to `~/.config/yazi-mac-picker/config.toml`.";
+      description = "Configuration written to `~/.config/yazi-mac-picker/config.json`.";
       type = lib.types.submodule {
-        freeformType = tomlFormat.type;
+        freeformType = jsonFormat.type;
 
         options = {
           terminal = lib.mkOption {
@@ -94,7 +94,7 @@ in
     };
   };
 
-  mkConfigToml =
+  mkConfigJson =
     cfg:
     let
       raw = cfg.settings // {
@@ -103,5 +103,5 @@ in
       };
       filtered = lib.filterAttrs (_: v: v != null) raw;
     in
-    tomlFormat.generate "yazi-mac-picker-config.toml" filtered;
+    jsonFormat.generate "yazi-mac-picker-config.json" filtered;
 }

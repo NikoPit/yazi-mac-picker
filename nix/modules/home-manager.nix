@@ -14,7 +14,7 @@ in
   options.services.yazi-mac-picker = common.options;
 
   config = lib.mkIf cfg.enable {
-    xdg.configFile."yazi-mac-picker/config.toml".source = common.mkConfigToml cfg;
+    xdg.configFile."yazi-mac-picker/config.json".source = common.mkConfigJson cfg;
 
     launchd.agents.yazi-mac-picker = {
       enable = true;
