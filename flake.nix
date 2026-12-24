@@ -6,7 +6,7 @@
   };
 
   outputs =
-    { self, nixpkgs }:
+    { nixpkgs, ... }:
     let
       systems = [
         "aarch64-darwin"
@@ -15,9 +15,8 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      packages = forAllSystems (pkgs: rec {
-        yazi-mac-picker = pkgs.callPackage ./nix/package.nix { };
-        default = yazi-mac-picker;
+      checks = forAllSystems (pkgs: {
+        dylib = pkgs.callPackage ./nix/dylib.nix { };
       });
 
       devShells = forAllSystems (pkgs: {
@@ -29,7 +28,7 @@
       });
 
       homeManagerModules = rec {
-        yazi-mac-picker = import ./nix/module.nix { inherit self; };
+        yazi-mac-picker = import ./nix/module.nix;
         default = yazi-mac-picker;
       };
     };

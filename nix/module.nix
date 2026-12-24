@@ -1,4 +1,3 @@
-{ self }:
 {
   config,
   lib,
@@ -9,6 +8,7 @@
 let
   jsonFormat = pkgs.formats.json { };
   cfg = config.services.yazi-mac-picker;
+  dylib = pkgs.callPackage ./dylib.nix { };
 
   configJson =
     let
@@ -23,12 +23,6 @@ in
 {
   options.services.yazi-mac-picker = {
     enable = lib.mkEnableOption "yazi-mac-picker (replace macOS NSOpenPanel with Yazi)";
-
-    package = lib.mkOption {
-      type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      description = "The yazi-mac-picker package providing libyazi_mac_picker.dylib.";
-    };
 
     yaziPackage = lib.mkOption {
       type = lib.types.package;
@@ -120,7 +114,7 @@ in
           "/bin/launchctl"
           "setenv"
           "DYLD_INSERT_LIBRARIES"
-          "${cfg.package}/lib/libyazi_mac_picker.dylib"
+          "${dylib}"
         ];
         RunAtLoad = true;
       };
