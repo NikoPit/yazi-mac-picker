@@ -1,41 +1,47 @@
 {
   lib,
   stdenv,
-  callPackage,
-  rustPlatform,
 }:
 
-let
-  arm64eStub = callPackage ./arm64e-stub.nix { };
-in
-rustPlatform.buildRustPackage {
+stdenv.mkDerivation {
   pname = "yazi-mac-picker";
   version = "0.1.0";
-  src = ../.;
+  src = ../src;
 
-  cargoLock = {
-    lockFile = ../Cargo.lock;
-  };
+  buildPhase = ''
+    runHook preBuild
+    flags=(
+      -dynamiclib
+      -fobjc-arc
+      -O2
+      -Wall
+      -Wextra
+      -Werror
+      -framework Foundation
+      -install_name "$out/lib/libyazi_mac_picker.dylib"
+    )
+    srcs=(config.m main.m picker.m swizzle.m terminal.m)
 
-  # cdylib-only crate has no unit test binary
-  doCheck = false;
+    ${
+      if stdenv.hostPlatform.isAarch64 then
+        ''
+          $CC -target arm64-apple-darwin "''${flags[@]}" "''${srcs[@]}" -o libyazi_mac_picker_arm64.dylib
+          $CC -target arm64e-apple-darwin "''${flags[@]}" "''${srcs[@]}" -o libyazi_mac_picker_arm64e.dylib
+          lipo -create libyazi_mac_picker_arm64.dylib libyazi_mac_picker_arm64e.dylib \
+            -output libyazi_mac_picker.dylib
+        ''
+      else
+        ''
+          $CC "''${flags[@]}" "''${srcs[@]}" -o libyazi_mac_picker.dylib
+        ''
+    }
+    runHook postBuild
+  '';
 
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/lib"
-    ${
-      if stdenv.hostPlatform.isAarch64 then
-        ''
-          # Combine the Rust arm64 slice with a no-op arm64e stub so Apple
-          # system processes (e.g. Dock, Finder) load cleanly without aborting.
-          lipo -create target/*/release/libyazi_mac_picker.dylib "${arm64eStub}" \
-            -output "$out/lib/libyazi_mac_picker.dylib"
-        ''
-      else
-        ''
-          cp target/*/release/libyazi_mac_picker.dylib "$out/lib/"
-        ''
-    }
+    cp libyazi_mac_picker.dylib "$out/lib/"
     runHook postInstall
   '';
 
